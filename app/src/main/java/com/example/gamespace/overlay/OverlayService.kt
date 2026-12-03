@@ -54,6 +54,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
 
     companion object {
         const val EXTRA_GAME = "game"
+        const val EXTRA_MODE = "mode"
         private const val CHANNEL = "gamespace"
         private const val TEMP_CPU_LIMIT = 90f   // حد الأمان: يرجع للتوازن تلقائيًا
         private const val TEMP_BAT_LIMIT = 46f
@@ -91,6 +92,9 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         if (started) return START_NOT_STICKY
         started = true
         game = intent?.getStringExtra(EXTRA_GAME) ?: game
+        intent?.getStringExtra(EXTRA_MODE)
+            ?.let { runCatching { PowerMode.valueOf(it) }.getOrNull() }
+            ?.let { mode.value = it }
 
         createChannel()
         ServiceCompat.startForeground(

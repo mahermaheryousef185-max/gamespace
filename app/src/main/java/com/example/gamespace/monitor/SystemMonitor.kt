@@ -30,7 +30,7 @@ class SystemMonitor(private val ctx: Context) {
         for z in /sys/class/thermal/thermal_zone*; do echo "T ${'$'}(cat ${'$'}z/type 2>/dev/null) ${'$'}(cat ${'$'}z/temp 2>/dev/null)"; done
     """.trimIndent()
 
-    suspend fun sample(gamePkg: String): SystemStats = withContext(Dispatchers.IO) {
+    suspend fun sample(gamePkg: String? = null): SystemStats = withContext(Dispatchers.IO) {
         val lines = Shell.cmd(script).exec().out
         var load = 0
         val freqs = mutableListOf<Int>()
@@ -62,7 +62,7 @@ class SystemMonitor(private val ctx: Context) {
             }
         }
 
-        SystemStats(readFps(gamePkg), load, cpuT, gpuT, batteryTemp(), freqs)
+        SystemStats(if (gamePkg != null) readFps(gamePkg) else 0, load, cpuT, gpuT, batteryTemp(), freqs)
     }
 
     private fun batteryTemp(): Float {
