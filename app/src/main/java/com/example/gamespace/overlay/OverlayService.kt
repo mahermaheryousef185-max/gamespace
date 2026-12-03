@@ -1,63 +1,51 @@
 package com.example.gamespace.overlay
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.Service
+import android.app.*
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.os.BatteryManager
 import android.os.IBinder
 import android.view.Gravity
 import android.view.WindowManager
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
-import androidx.lifecycle.setViewTreeLifecycleOwner
-import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.lifecycle.*
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import com.example.gamespace.monitor.SystemMonitor
-import com.example.gamespace.monitor.SystemStats
-import com.example.gamespace.root.PowerMode
-import com.example.gamespace.root.RootManager
-import com.example.gamespace.ui.OverlayPanel
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import com.example.gamespace.boost.GameBooster
+import com.example.gamespace.state.OverlayState
+import com.example.gamespace.state.PowerMode
+import com.example.gamespace.ui.*
+import kotlinx.coroutines.*
 
-/**
- * الـ Service لا يملك Lifecycle خاصًا بـ Compose، لذلك ننفّذ
- * LifecycleOwner + SavedStateRegistryOwner + ViewModelStoreOwner يدويًا.
- */
 class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
 
     companion object {
-        const val EXTRA_GAME = "game"
-        const val EXTRA_MODE = "mode"
         private const val CHANNEL = "gamespace"
-        private const val TEMP_CPU_LIMIT = 90f   // حد الأمان: يرجع للتوازن تلقائيًا
-        private const val TEMP_BAT_LIMIT = 46f
     }
 
     private val registry = LifecycleRegistry(this)
@@ -67,34 +55,25 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
     override val viewModelStore = ViewModelStore()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val stats = MutableStateFlow(SystemStats())
-    private val mode = MutableStateFlow(PowerMode.PERFORMANCE)
-    private val crosshairOn = MutableStateFlow(false)
-
     private lateinit var wm: WindowManager
-    private lateinit var monitor: SystemMonitor
     private lateinit var panelLp: WindowManager.LayoutParams
     private var panel: ComposeView? = null
     private var cross: ComposeView? = null
-    private var game = "com.tencent.ig"
     private var started = false
 
     override fun onCreate() {
         super.onCreate()
+        OverlayState.init(this)
         ssc.performAttach()
         ssc.performRestore(null)
         registry.currentState = Lifecycle.State.CREATED
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        monitor = SystemMonitor(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (started) return START_NOT_STICKY
         started = true
-        game = intent?.getStringExtra(EXTRA_GAME) ?: game
-        intent?.getStringExtra(EXTRA_MODE)
-            ?.let { runCatching { PowerMode.valueOf(it) }.getOrNull() }
-            ?.let { mode.value = it }
+        OverlayState.serviceRunning.value = true
 
         createChannel()
         ServiceCompat.startForeground(
@@ -103,28 +82,8 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         )
         registry.currentState = Lifecycle.State.RESUMED
         addPanel()
-
-        scope.launch {
-            if (!RootManager.enterGameMode(applicationContext, game, mode.value)) {
-                stopSelf(); return@launch
-            }
-            delay(6000)                       // انتظر تشغيل اللعبة ثم احمِ عملياتها
-            RootManager.protectGameProcess(game)
-            while (isActive) {
-                val s = monitor.sample(game)
-                stats.value = s
-                if ((s.cpuTemp >= TEMP_CPU_LIMIT || s.batteryTemp >= TEMP_BAT_LIMIT)
-                    && mode.value != PowerMode.BALANCED
-                ) setMode(PowerMode.BALANCED)
-                delay(1000)
-            }
-        }
+        addCrosshairWindow()
         return START_NOT_STICKY
-    }
-
-    private fun setMode(m: PowerMode) {
-        mode.value = m
-        scope.launch { RootManager.applyMode(m) }
     }
 
     private fun newComposeView() = ComposeView(this).apply {
@@ -146,46 +105,109 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         panelLp = baseParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT, true
-        ).apply { gravity = Gravity.TOP or Gravity.START; x = 24; y = 120 }
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = 16; y = 140 }
 
         val view = newComposeView()
         view.setContent {
-            val s by stats.collectAsState()
-            val m by mode.collectAsState()
-            val c by crosshairOn.collectAsState()
-            OverlayPanel(
-                s = s, mode = m, crosshair = c,
-                onMode = ::setMode,
-                onCrosshair = ::toggleCrosshair,
-                onDrag = { dx, dy ->
-                    panelLp.x += dx.toInt(); panelLp.y += dy.toInt()
-                    wm.updateViewLayout(view, panelLp)
-                },
-                onStop = { stopSelf() }
-            )
+            var expanded by remember { mutableStateOf(false) }
+            val mode by OverlayState.mode.collectAsState()
+            val chOn by OverlayState.crosshairOn.collectAsState()
+            val cleaning by OverlayState.cleaning.collectAsState()
+            var temp by remember { mutableStateOf(0f) }
+
+            LaunchedEffect(Unit) {
+                while (true) {
+                    val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    temp = (b?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
+                    delay(2000)
+                }
+            }
+
+            if (!expanded) {
+                // أيقونة عائمة صغيرة قابلة للسحب
+                Box(
+                    Modifier.size(46.dp).clip(CircleShape).background(Color(0xE614141C))
+                        .border(2.dp, NeonRed, CircleShape)
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, drag ->
+                                change.consume()
+                                panelLp.x += drag.x.toInt()
+                                panelLp.y += drag.y.toInt()
+                                wm.updateViewLayout(view, panelLp)
+                            }
+                        }
+                        .clickable { expanded = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("GS", color = NeonRed, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                }
+            } else {
+                // لوحة التحكم الجانبية
+                Column(
+                    Modifier.width(240.dp).clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xF2121218)).border(1.5.dp, NeonRed, RoundedCornerShape(16.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("GAME SPACE", color = NeonRed, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                        Text("${"%.1f".format(temp)}°C", color = NeonCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("✕", color = Color.White, fontSize = 16.sp, modifier = Modifier.clickable { expanded = false }.padding(4.dp))
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ModeChip(Modifier.weight(1f), "متوازن", "عادي", mode == PowerMode.BALANCED, NeonCyan) {
+                            OverlayState.setMode(PowerMode.BALANCED)
+                            GameBooster.restoreRefreshRate(this@OverlayService)
+                        }
+                        ModeChip(Modifier.weight(1f), "أداء", "120Hz", mode == PowerMode.PERFORMANCE, NeonAmber) {
+                            OverlayState.setMode(PowerMode.PERFORMANCE)
+                            GameBooster.forceRefreshRate(this@OverlayService, 120f)
+                        }
+                        ModeChip(Modifier.weight(1f), "الوحش", "Max", mode == PowerMode.DIABLO, NeonRed) {
+                            OverlayState.setMode(PowerMode.DIABLO)
+                            GameBooster.forceRefreshRate(this@OverlayService, 120f)
+                        }
+                    }
+
+                    Button(
+                        onClick = { scope.launch { GameBooster.cleanAndReport(this@OverlayService) } },
+                        enabled = !cleaning, modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black)
+                    ) {
+                        Text(if (cleaning) "جارٍ التنظيف..." else "تنظيف الرام الآن", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+
+                    Row(Modifier.fillMaxWidth().clickable { OverlayState.crosshairOn.value = !chOn },
+                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("نقطة التصويب", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(if (chOn) "مفعّلة ✓" else "مطفأة", color = if (chOn) NeonGreen else TextDim, fontSize = 12.sp)
+                    }
+                    if (chOn) CrosshairControls()
+
+                    Text("إغلاق الشريط العائم", color = NeonRed, fontSize = 11.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally).clickable { stopSelf() }.padding(top = 4.dp))
+                }
+            }
         }
         panel = view
         wm.addView(view, panelLp)
     }
 
-    /** نقطة تصويب في منتصف الشاشة لا تعترض اللمس (FLAG_NOT_TOUCHABLE). */
-    private fun toggleCrosshair() {
-        val existing = cross
-        if (existing == null) {
-            val v = newComposeView()
-            v.setContent {
-                Canvas(Modifier.fillMaxSize()) {
-                    val c = Offset(size.width / 2, size.height / 2)
-                    drawCircle(Color.Red, radius = 4f, center = c)
-                    drawCircle(Color.Red, radius = 14f, center = c, style = Stroke(2f))
+    private fun addCrosshairWindow() {
+        val v = newComposeView()
+        v.setContent {
+            val on by OverlayState.crosshairOn.collectAsState()
+            val col by OverlayState.crosshairColor.collectAsState()
+            val sz by OverlayState.crosshairSize.collectAsState()
+            if (on) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CrosshairView(Color(col), sz)
                 }
             }
-            wm.addView(v, baseParams(120, 120, false).apply { gravity = Gravity.CENTER })
-            cross = v
-            crosshairOn.value = true
-        } else {
-            wm.removeView(existing); cross = null; crosshairOn.value = false
         }
+        wm.addView(v, baseParams(180, 180, false).apply { gravity = Gravity.CENTER })
+        cross = v
     }
 
     private fun createChannel() {
@@ -195,22 +217,3 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
     }
 
     private fun buildNotification(): Notification =
-        NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Game Space")
-            .setContentText("وضع اللعب مفعّل")
-            .build()
-
-    override fun onDestroy() {
-        scope.cancel()
-        panel?.let { wm.removeView(it) }
-        cross?.let { wm.removeView(it) }
-        registry.currentState = Lifecycle.State.DESTROYED
-        viewModelStore.clear()
-        // استعادة الإعدادات الأصلية خارج نطاق الـ scope الملغى
-        CoroutineScope(Dispatchers.IO).launch { RootManager.exitGameMode() }
-        super.onDestroy()
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
-}
