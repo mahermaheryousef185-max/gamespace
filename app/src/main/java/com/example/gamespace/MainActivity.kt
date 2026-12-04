@@ -202,7 +202,7 @@ private fun Home() {
                     ctx.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${ctx.packageName}")))
                 }
             }
-            ModeChip(Modifier.weight(1f), "الوحش", "Diablo Max", mode == PowerMode.DIABLO, NeonRed) {
+            ModeChip(Modifier.weight(1f), "الوحش", "120Hz + تنظيف", mode == PowerMode.DIABLO, NeonRed) {
                 OverlayState.setMode(PowerMode.DIABLO)
                 GameBooster.forceRefreshRate(ctx, 120f)
                 scope.launch { GameBooster.cleanAndReport(ctx) }
@@ -211,3 +211,58 @@ private fun Home() {
 
         // ---- نقطة التصويب (Crosshair) ----
         SectionTitle("نقطة التصويب (Aim Crosshair)")
+        GameCard(accent = NeonRed) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("إظهار نقطة التصويب", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("تظهر في منتصف الشاشة فوق اللعبة عند تشغيل الشريط العائم", color = TextDim, fontSize = 11.sp)
+                }
+                Switch(checked = crosshairOn, onCheckedChange = { OverlayState.crosshairOn.value = it })
+            }
+            Row(
+                Modifier.fillMaxWidth().height(80.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CrosshairView(Color(crosshairColor), crosshairSize)
+            }
+            CrosshairControls()
+        }
+
+        // ---- أزرار التشغيل ----
+        Button(
+            onClick = { startOverlayAndGame(launchGame = false) },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = NeonRed, contentColor = Color.White)
+        ) {
+            Text(if (serviceRunning) "الشريط العائم يعمل ✓" else "تشغيل الشريط العائم", fontWeight = FontWeight.Bold)
+        }
+        Button(
+            onClick = { startOverlayAndGame(launchGame = true) },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black)
+        ) {
+            Text("تنظيف الرام + تشغيل اللعبة", fontWeight = FontWeight.Bold)
+        }
+        if (serviceRunning) {
+            OutlinedButton(
+                onClick = { ctx.stopService(Intent(ctx, OverlayService::class.java)) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("إيقاف الشريط العائم", color = NeonRed, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Text(
+            "يعمل التطبيق بدون روت: تنظيف الرام عبر النظام، تثبيت معدل التحديث (يحتاج صلاحية تعديل إعدادات النظام)، " +
+                "ولوحة عائمة مع نقطة تصويب. على شاومي فعّل أيضًا «النوافذ المنبثقة أثناء العمل في الخلفية» " +
+                "و«بدء التشغيل التلقائي» من إعدادات التطبيق.",
+            color = TextDim, fontSize = 11.sp
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+}
