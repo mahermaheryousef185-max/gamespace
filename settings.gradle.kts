@@ -6,7 +6,6 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        maven("https://jitpack.io")   // مطلوب لمكتبة libsu
     }
 }
 rootProject.name = "GameSpace"
